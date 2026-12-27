@@ -38,6 +38,9 @@ def test_edges():
     assert solve_one(40, [(1 << 40) - 1]) == 1
     # disjoint pairs: need all 20
     assert solve_one(40, [0b11 << (2 * i) for i in range(20)]) == 20
+    # essential sets: element 0 only in set0, then element 2 only in set1
+    assert solve_one(4, [0b0011, 0b1100, 0b1010]) == 2
+    assert solve_one(5, [0b00001, 0b00110, 0b11000, 0b10101]) == 3
 
 if __name__ == "__main__":
     test_sample(); test_random_vs_brute(); test_edges()

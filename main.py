@@ -2,10 +2,13 @@
 """Exact minimum set cover, least CPU. Stdlib only.
 
 Input: T, then per case 'U M' + M lines 'k e0 ...'. Output min subsets or -1.
-Method: bitmask branch-and-bound branching on the uncovered element with
-fewest covering sets (MRV), dominated-set removal, greedy upper bounds
-(seeded from every set), and lower bounds from max gain + element packing
-(elements no single set covers two of each need a distinct set).
+Method: essential-set reduction (an element covered by exactly one set
+forces that set; take it, renumber the rest, repeat), dominated-set
+removal, greedy upper bounds (seeded from every set, skipped once the
+lower bound is met) with redundant-set pruning, and bitmask
+branch-and-bound branching on the uncovered element with fewest covering
+sets (MRV), with lower bounds from max gain + element packing (elements
+no single set covers two of each need a distinct set).
 """
 import sys
 sys.setrecursionlimit(10000)
@@ -21,43 +24,64 @@ def solve_one(U, masks):
         return -1
     if U == 0:
         return 0
-    # dedup + dominated removal: larger set dominates any subset of it
-    masks = list(dict.fromkeys(masks))
-    masks.sort(key=lambda m: -m.bit_count())
-    kept = []
-    for m in masks:
-        if not any(m | k == k for k in kept):
-            kept.append(m)
-    masks = kept
+    def prune(ms):
+        # dedup + dominated removal: larger set dominates any subset of it
+        ms = list(dict.fromkeys(ms))
+        ms.sort(key=lambda m: -m.bit_count())
+        kept = []
+        for m in ms:
+            if not any(m | k == k for k in kept):
+                kept.append(m)
+        return kept
+
+    masks = prune(masks)
+
+    # Essential-set reduction: an element covered by exactly one set forces
+    # that set into every cover. Take all such sets, drop the elements they
+    # cover, renumber the survivors compactly, and repeat (new uniques can
+    # appear). Sparse/structured cases often collapse to nothing here.
+    forced = 0
+    while True:
+        cnt = [0] * U
+        owner = [-1] * U
+        for i, m in enumerate(masks):
+            mm = m
+            while mm:
+                lsb = mm & -mm
+                e = lsb.bit_length() - 1
+                cnt[e] += 1
+                owner[e] = i
+                mm ^= lsb
+        take = {owner[e] for e in range(U) if cnt[e] == 1}
+        if not take:
+            break
+        forced += len(take)
+        covered = 0
+        for i in take:
+            covered |= masks[i]
+        rest = full & ~covered
+        if not rest:
+            return forced
+        remap = {}
+        mm = rest
+        while mm:
+            lsb = mm & -mm
+            remap[lsb.bit_length() - 1] = len(remap)
+            mm ^= lsb
+        new_masks = []
+        for m in masks:
+            nm = 0
+            mm = m & rest
+            while mm:
+                lsb = mm & -mm
+                nm |= 1 << remap[lsb.bit_length() - 1]
+                mm ^= lsb
+            if nm:
+                new_masks.append(nm)
+        U = len(remap)
+        full = (1 << U) - 1
+        masks = prune(new_masks)
     M = len(masks)
-
-    # greedy upper bounds: plain + seeded with each set
-    best = M + 1
-
-    def greedy(seed=-1):
-        uncovered = full
-        cnt = 0
-        if seed >= 0:
-            uncovered &= ~masks[seed]
-            cnt = 1
-        while uncovered:
-            bg, bm = 0, 0
-            for m in masks:
-                g = (m & uncovered).bit_count()
-                if g > bg:
-                    bg, bm = g, m
-            uncovered &= ~bm
-            cnt += 1
-        return cnt
-
-    best = greedy()
-    if best > 1:
-        for i in range(M):
-            c = greedy(i)
-            if c < best:
-                best = c
-                if best == 1:
-                    return 1
 
     # element -> covering set indices; element -> neighbours sharing a set
     cover = [[] for _ in range(U)]
@@ -70,6 +94,93 @@ def solve_one(U, masks):
             cover[e].append(i)
             neigh[e] |= m
             mm ^= lsb
+
+    # Root lower bound: max-gain ceiling and element packing (two orders:
+    # lowest-bit, and smallest neighbourhood first for a larger packing).
+    def packing(min_neigh):
+        rest = full
+        pack = 0
+        while rest:
+            if min_neigh:
+                e, best_n = -1, U + 1
+                mm = rest
+                while mm:
+                    lsb = mm & -mm
+                    c = lsb.bit_length() - 1
+                    n = (neigh[c] & rest).bit_count()
+                    if n < best_n:
+                        e, best_n = c, n
+                    mm ^= lsb
+            else:
+                e = (rest & -rest).bit_length() - 1
+            pack += 1
+            rest &= ~neigh[e]
+        return pack
+
+    maxsize = max(m.bit_count() for m in masks)
+    lower = max((U + maxsize - 1) // maxsize,
+                packing(False), packing(True))
+
+    # Greedy upper bounds: plain + seeded with each set, but stop as soon
+    # as the lower bound is met (then it is provably optimal, no search).
+    # Each greedy cover is pruned of redundant sets before scoring.
+    def greedy(seed=-1, limit=M + 1):
+        uncovered = full
+        chosen = []
+        if seed >= 0:
+            uncovered &= ~masks[seed]
+            chosen.append(masks[seed])
+        while uncovered:
+            bg, bm = 0, 0
+            for m in masks:
+                g = (m & uncovered).bit_count()
+                if g > bg:
+                    bg, bm = g, m
+            uncovered &= ~bm
+            chosen.append(bm)
+        if len(chosen) > limit:
+            return len(chosen)  # pruning cannot beat the incumbent enough
+        # redundant-set pruning via per-element coverage counts
+        cnt = [0] * U
+        for m in chosen:
+            mm = m
+            while mm:
+                lsb = mm & -mm
+                cnt[lsb.bit_length() - 1] += 1
+                mm ^= lsb
+        kept = 0
+        for m in chosen:
+            mm = m
+            redundant = True
+            while mm:
+                lsb = mm & -mm
+                if cnt[lsb.bit_length() - 1] < 2:
+                    redundant = False
+                    break
+                mm ^= lsb
+            if redundant:
+                mm = m
+                while mm:
+                    lsb = mm & -mm
+                    cnt[lsb.bit_length() - 1] -= 1
+                    mm ^= lsb
+            else:
+                kept += 1
+        return kept
+
+    best = greedy()
+    if best > lower:
+        # masks are size-sorted; seeding with a small set almost never wins,
+        # so seed only the largest ones (upper-bound heuristic only -- the
+        # exact search below still proves optimality).
+        for i in range(min(M, 24)):
+            c = greedy(i, best)
+            if c < best:
+                best = c
+                if best <= lower:
+                    break
+    if best <= lower:
+        return forced + best
 
     seen = {}
 
@@ -130,7 +241,7 @@ def solve_one(U, masks):
             search(uncovered & ~masks[i], depth + 1)
 
     search(full, 0)
-    return best
+    return forced + best
 
 
 def main():

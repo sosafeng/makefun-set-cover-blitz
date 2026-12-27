@@ -19,10 +19,13 @@ exact minimum number of subsets covering `{0..U-1}`, or `-1` if impossible,
 one integer per line.
 
 ## Method
-Bitmask branch-and-bound: dominated-set removal, greedy upper bounds seeded
-from every set, MRV branching on the uncovered element with fewest covering
-sets, gain-dominated branch pruning, memoisation, and lower bounds from max
-gain and element packing (elements no single set covers two of).
+Essential-set reduction (unique-coverage elements force their set; renumber
+and repeat), dominated-set removal, greedy upper bounds seeded from the
+largest sets with redundant-set pruning and a lower-bound early exit, then
+bitmask branch-and-bound: MRV branching on the uncovered element with
+fewest covering sets, gain-dominated branch pruning, memoisation, and lower
+bounds from max gain and element packing (elements no single set covers
+two of).
 
 ## Run / test
 ```bash
